@@ -68,11 +68,10 @@ type peerAPIServer struct {
 func (s *peerAPIServer) skipKernelListener() bool {
 	switch runtime.GOOS {
 	case "android":
-		// Android for whatever reason often has problems creating the
-		// peerapi listener (Issues 4449, 4293). Since netstack
-		// intercepts the connections anyway, the kernel listener isn't
-		// needed.
-		return true
+		// tailscale-android-cli runs as root with a kernel TUN, like
+		// Linux, so it keeps the kernel listener (the Android app,
+		// which uses netstack, doesn't need it: Issues 4449, 4293).
+		return false
 	case "freebsd":
 		// FreeBSD is a weak-host stack like Linux: a kernel listener on
 		// the node's Tailscale IP would answer TCP handshakes from

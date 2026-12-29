@@ -1,0 +1,82 @@
+# Daily: re-apply the android patch onto the newest stable Tailscale release.
+# Success + secret FOLLOW_TOKEN (fine-grained PAT on this repo: Contents and
+# Workflows read/write) -> pushes branch + tag v<ver>-android, which starts
+# build_android.yml (release). Without the secret, or when the patch no longer
+# applies / builds, it opens an issue instead.
+name: "follow-upstream"
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream tag, e.g. v1.108.0 (empty = newest stable)"
+        required: false
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: follow-upstream
+  cancel-in-progress: false
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    env:
+      HAVE_PUSH_TOKEN: ${{ secrets.FOLLOW_TOKEN != '' }}
+      TARGET_INPUT: ${{ inputs.version }}
+    steps:
+      - name: Checkout android branch
+        uses: actions/checkout@v4
+        with:
+          ref: android
+          fetch-depth: 0
+          token: ${{ secrets.FOLLOW_TOKEN || github.token }}
+
+      - name: Find newest upstream release
+        id: find
+        run: ./scripts/android.sh follow --find $TARGET_INPUT
+
+      - name: Install Android NDK
+        if: steps.find.outputs.target != ''
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Re-apply patch, check, build
+        if: steps.find.outputs.target != ''
+        id: port
+        run: |
+          export ANDROID_NDK_PATH="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          args=""
+          if [ "$HAVE_PUSH_TOKEN" = "true" ]; then args="--push"; fi
+          ./scripts/android.sh follow $args "${{ steps.find.outputs.target }}"
+
+      - name: Open issue
+        if: always() && steps.find.outputs.target != '' && steps.port.outputs.status != 'pushed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.find.outputs.target }}
+          STATUS: ${{ steps.port.outputs.status }}
+          CONFLICTS: ${{ steps.port.outputs.conflicts }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$STATUS" in
+            ready)    title="Tailscale $TARGET: patch applies and builds, not released (no FOLLOW_TOKEN)"
+                      body="The android patch applies cleanly to $TARGET and arm/arm64 build. Add the FOLLOW_TOKEN secret, or run \`./scripts/android.sh follow --push $TARGET\` locally to release it." ;;
+            conflict) title="Tailscale $TARGET: android patch conflicts"
+                      body="Conflicting files: $CONFLICTS. Port by hand: \`./scripts/android.sh update $TARGET\`, resolve, then push branch android and tag $TARGET-android." ;;
+            buildfail) title="Tailscale $TARGET: patched build fails"
+                      body="The patch applies but vet/build fails. See the run log." ;;
+            *)        title="Tailscale $TARGET: follow-upstream failed"
+                      body="Unexpected failure (status: ${STATUS:-none})." ;;
+          esac
+          if gh issue list --state open --search "in:title \"Tailscale $TARGET:\"" --json number -q '.[].number' | grep -q .; then
+            echo "Issue for $TARGET already open"; exit 0
+          fi
+          gh issue create --title "$title" --body "$body
+
+          Run: $RUN_URL"
